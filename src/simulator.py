@@ -1,4 +1,4 @@
-"""One scenario cell: Hawkes -> book -> Bates -> jump detect -> kappa_hat."""
+"""One scenario cell: Hawkes -> book -> Bates -> jump detect -> Poisson MLE."""
 import numpy as np
 
 from .hawkes      import HawkesProcess
@@ -37,64 +37,133 @@ def _make_hawkes(alpha_ratio):
 
 
 def _excitation_path(events, hp, dt, T):
+    """Directional standardized Hawkes excitation on the dt grid.
+
+    Buy events push excitation up, sell events push it down,
+    exponentially weighted by hp.beta.
+    """
     n = int(T / dt)
     if n == 0:
         return np.zeros(1)
     if len(events) == 0:
         return np.zeros(n)
 
-    grid  = np.arange(n) * dt
-    ev_t  = np.array([e[0] for e in events])
-    ev_c  = np.array([e[1] for e in events])
-    exc   = np.full(n, hp.mu.sum())
+    grid = np.arange(n) * dt
+    beta_avg = float(hp.beta.mean())
+    exc = np.zeros(n)
 
-    for k in range(hp.K):
-        for ch in range(hp.K):
-            coef = hp.alpha[k, ch]
-            if coef == 0:
-                continue
-            mask = ev_c == ch
-            if not mask.any():
-                continue
-            te     = ev_t[mask]
-            diff   = grid[:, None] - te[None, :]
-            valid  = diff > 0
-            contrib = np.where(
-                valid,
-                coef * np.exp(-hp.beta[k] * np.maximum(diff, 0)),
-                0.0,
-            )
-            exc += contrib.sum(axis=1)
+    for (te, ch) in events:
+        sign = 1.0 if ch in (0, 1) else -1.0
+        diff = grid - te
+        valid = diff > 0
+        contrib = np.where(valid, sign * np.exp(-beta_avg * np.maximum(diff, 0)), 0.0)
+        exc += contrib
 
     return (exc - exc.mean()) / (exc.std() + 1e-12)
 
 
-def run_cell(kappa, alpha_ratio, granularity, seed, T=0.5, dt=1.0 / 390.0):
+def _poisson_mle(x, y, dt, kappa_grid=None):
+    """Poisson MLE for y_t ~ Poisson(lambda0 * exp(kappa * x_t) * dt).
+
+    Profile-likelihood CI on kappa.
+    Returns (kappa_hat, lambda0_hat, ci_low, ci_high).
+    """
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y, dtype=float)
+    n_events = float(y.sum())
+
+    if n_events < 1.0 or x.std() < 1e-12:
+        return 0.0, 0.0, -1.0, 1.0
+
+    if kappa_grid is None:
+        kappa_grid = np.linspace(-2.0, 3.0, 201)
+
+    x = (x - x.mean()) / (x.std() + 1e-12)
+
+    nlls = np.empty_like(kappa_grid)
+    for i, k in enumerate(kappa_grid):
+        w = np.exp(k * x)
+        w_sum = w.sum()
+        if w_sum <= 0 or not np.isfinite(w_sum):
+            nlls[i] = np.inf
+            continue
+        lam0 = n_events / (dt * w_sum)
+        lam_t = lam0 * w * dt
+        with np.errstate(divide="ignore", invalid="ignore"):
+            log_lam = np.where(y > 0, np.log(np.maximum(lam_t, 1e-12)), 0.0)
+        nll = -np.sum(y * log_lam - lam_t)
+        nlls[i] = nll
+
+    if not np.isfinite(nlls).any():
+        return 0.0, 0.0, -1.0, 1.0
+
+    best_i = int(np.argmin(nlls))
+    kappa_hat = float(kappa_grid[best_i])
+    nll_min = float(nlls[best_i])
+
+    w = np.exp(kappa_hat * x)
+    lambda0_hat = n_events / (dt * w.sum())
+
+    in_ci = (2.0 * (nlls - nll_min)) < 3.841459
+    if in_ci.any():
+        idxs = np.where(in_ci)[0]
+        ci_low = float(kappa_grid[idxs[0]])
+        ci_high = float(kappa_grid[idxs[-1]])
+    else:
+        ci_low = kappa_hat
+        ci_high = kappa_hat
+
+    return kappa_hat, float(lambda0_hat), ci_low, ci_high
+
+
+def run_cell(kappa, alpha_ratio, granularity, seed, T=1.0, dt=1.0 / 390.0):
     hp     = _make_hawkes(alpha_ratio)
-    events = hp.simulate(T, seed=seed, max_events=2000)
+    events = hp.simulate(T, seed=seed, max_events=4000)
     ofi, _ = build_book(events, mode=granularity, dt=dt, T=T)
     exc    = _excitation_path(events, hp, dt, T)
 
     price, _vol, true_jumps = bates_price_path(
         exc, kappa=kappa, dt=dt, T=T, seed=seed + 7777
     )
-    detected = lee_mykland_jumps(price, window=20, threshold=4.0)
+    detected = lee_mykland_jumps(price, window=20, threshold=3.0)
 
     n = min(len(ofi), len(detected))
-    X = ofi[:n]
-    Y = detected[:n]
+    if n < 3:
+        return {
+            "kappa":             float(kappa),
+            "kappa_hat":         0.0,
+            "lambda0_hat":       0.0,
+            "ci_low":            -1.0,
+            "ci_high":           1.0,
+            "covers":            1.0,
+            "fp_at_zero":        0.0,
+            "alpha_ratio":       float(alpha_ratio),
+            "granularity":       granularity,
+            "seed":              int(seed),
+            "n_events":          int(len(events)),
+            "n_jumps_true":      int(true_jumps.sum()),
+            "n_jumps_detected":  int(detected.sum()),
+            "ofi_mean":          float(ofi.mean()) if len(ofi) else 0.0,
+            "price_final":       float(price[-1]) if len(price) else 0.0,
+        }
 
-    if n > 2 and X.std() > 1e-12:
-        Xs = (X - X.mean()) / X.std()
-        b  = float(np.cov(Xs, Y)[0, 1] / (np.var(Xs) + 1e-12))
-    else:
-        b = 0.0
+    # Lagged OFI -> next-step jump indicator
+    x = ofi[:n - 1]
+    y = detected[1:n]
 
-    kappa_hat = b * 0.1
+    kappa_hat, lambda0_hat, ci_low, ci_high = _poisson_mle(x, y, dt)
+
+    covers = 1.0 if (ci_low <= kappa <= ci_high) else 0.0
+    fp_at_zero = 1.0 if (kappa == 0.0 and not (ci_low <= 0.0 <= ci_high)) else 0.0
 
     return {
         "kappa":             float(kappa),
-        "kappa_hat":         kappa_hat,
+        "kappa_hat":         float(kappa_hat),
+        "lambda0_hat":       float(lambda0_hat),
+        "ci_low":            float(ci_low),
+        "ci_high":           float(ci_high),
+        "covers":            float(covers),
+        "fp_at_zero":        float(fp_at_zero),
         "alpha_ratio":       float(alpha_ratio),
         "granularity":       granularity,
         "seed":              int(seed),

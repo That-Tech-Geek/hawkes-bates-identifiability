@@ -5,16 +5,16 @@ import numpy as np
 def bates_price_path(
     exc,
     kappa,
-    lambda0=0.05,
-    mu_J=-0.002,
-    sigma_J=0.005,
+    lambda0=2.0,
+    mu_J=0.0,
+    sigma_J=0.04,
     kappa_v=2.0,
     theta_v=0.02,
     xi_v=0.3,
     rho_v=-0.5,
     v0=0.02,
     dt=1.0 / 390.0,
-    T=0.5,
+    T=1.0,
     seed=0,
 ):
     rng = np.random.default_rng(seed)
@@ -34,6 +34,8 @@ def bates_price_path(
     else:
         exc_grid = np.zeros(n)
 
+    exc_grid = np.clip(exc_grid, -3.0, 3.0)
+
     for i in range(1, n):
         v[i - 1] = max(v[i - 1], 1e-8)
 
@@ -47,7 +49,7 @@ def bates_price_path(
         )
         v[i] = max(v[i], 1e-8)
 
-        lam_J = max(0.0, lambda0 + kappa * exc_grid[i - 1])
+        lam_J = lambda0 * np.exp(kappa * exc_grid[i - 1])
         n_j   = rng.poisson(lam_J * dt)
         jump_sum = 0.0
         if n_j > 0:

@@ -2,7 +2,7 @@
 import numpy as np
 
 
-def lee_mykland_jumps(price, window=20, threshold=4.0):
+def lee_mykland_jumps(price, window=20, threshold=3.0):
     ret   = np.diff(np.log(np.maximum(price, 1e-12)))
     n     = len(ret)
     jumps = np.zeros(n, dtype=int)
