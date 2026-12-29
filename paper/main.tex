@@ -1,0 +1,169 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,booktabs,tabularx}
+\usepackage{hyperref}
+\usepackage{enumitem}
+\title{When Can Order Flow Identify Jump Risk?\\\large A Hawkes--Bates Scenario-Family Stress Test Across L2 and L3 Order-Book Data}
+\author{Sambit Mishra}
+\date{December 2026}
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This paper examines whether an order-flow-imbalance (OFI) proxy can recover a latent coupling between order-flow excitation and jump arrivals, and how recovery changes with order-book granularity. A stylized four-channel event process is coupled to a stochastic-volatility price process whose jump intensity is $\lambda_J(t)=\lambda_0\exp(\kappa X_t)$. We compare a latent-state/true-label benchmark, a latent-state/detected-label estimator, and a practical OFI/detected-label estimator. Across twelve scenario cells and 32 replications per cell, L3 OFI correlates approximately 0.99 with latent excitation and recovers 0.62--0.79 of the imposed coupling at positive coupling strengths. L2 correlations are 0.49--0.67 and total recovery is 0.39--0.50. Detection error further degrades recovery and interval coverage at stronger coupling. These are properties of a designed simulation family, not evidence of NIFTY predictability. We also document implementation limitations: the NIFTY seed snapshot is recorded but not used to calibrate the simulator, the event recursion is not a canonical nonnegative Hawkes process, and the current grid runner does not execute the sign-flip and Holm procedures described in the project overview.
+\end{abstract}
+
+\noindent\textbf{Keywords:} Hawkes processes; jump risk; order-flow imbalance; limit order book; market microstructure; stochastic volatility.
+
+\section{Introduction}
+Inference on jump risk from high-frequency data involves two distinct measurement problems. The latent state governing jump arrivals is not directly observed, and jump labels must themselves be inferred from discretely sampled prices. This study isolates these channels in a controlled simulation. A four-channel event stream generates signed excitation; that excitation drives the jump intensity of a stochastic-volatility price process. The observed order-flow proxy is then constructed under two information regimes: L2, which omits limit-order events, and L3, which retains them with a lower weight.
+
+The estimand is the coupling coefficient $\kappa$ in
+\begin{equation}
+\lambda_J(t)=\lambda_0\exp(\kappa X_t),
+\label{eq:intensity}
+\end{equation}
+where $X_t$ is standardized latent excitation. The null is $\kappa=0$. The research question is whether the coefficient can be recovered from an OFI proxy when the event stream is observed at different levels of granularity and jumps are detected rather than directly observed.
+
+\section{Design and estimands}
+\subsection{Three estimators}
+For each simulated path, we fit:
+\begin{align}
+\widehat\kappa_T &: (X_t,Y_t), &&\text{latent excitation and true jump labels},\\
+\widehat\kappa_O &: (X_t,\widetilde Y_t), &&\text{latent excitation and detected labels},\\
+\widehat\kappa_F &: (Z_t,\widetilde Y_t), &&\text{OFI proxy and detected labels}.
+\end{align}
+The first is a benchmark; the second isolates jump-detection error; the third is the practical estimator. For positive $\kappa$, recovery ratios are
+\[
+R_{\mathrm{det}}=\frac{\overline{\widehat\kappa}_O}{\kappa},\quad
+R_{\mathrm{total}}=\frac{\overline{\widehat\kappa}_F}{\kappa},\quad
+R_{\mathrm{proxy}}=\frac{\overline{\widehat\kappa}_F}{\overline{\widehat\kappa}_O}.
+\]
+Ratios are undefined at the null.
+
+\subsection{Factorial grid}
+The design crosses $\kappa\in\{0,0.5,1.0\}$, excitation scale $a\in\{0.50,0.95\}$, and granularity $g\in\{\mathrm{L2},\mathrm{L3}\}$, giving twelve cells. Each cell has 32 replications. Each path spans one simulated trading day with $\Delta t=1/390$. The jump baseline is $\lambda_0=20$ per simulated time unit and jump-size standard deviation is $0.15$.
+
+\section{Model}
+\subsection{Event layer}
+The event stream has four channels: buy market orders, buy limit orders, sell market orders, and sell limit orders. Baseline intensities are $\boldsymbol\mu=(5,10,5,10)^\top$ and exponential decay parameters are $\boldsymbol\beta=(20,15,20,15)^\top$. The event kernel contains positive self-/cross-excitation and negative cross-channel terms, scaled by $a$. If its computed spectral radius reaches one, the kernel is rescaled to a radius of 0.95.
+
+The signed excitation is accumulated from past events:
+\begin{equation}
+E_t=\sum_{i:t_i<t}q_i\exp[-\beta_i(t-t_i)],\qquad
+X_t=\frac{E_t-\bar E}{s_E},
+\label{eq:exc}
+\end{equation}
+where $q_i$ is positive for buy-side and negative for sell-side events. The interpolated excitation is clipped to $[-3,3]$ before entering the jump-intensity equation.
+
+\subsection{L2 and L3 OFI}
+The OFI proxy is an exponentially weighted signed event sum:
+\begin{equation}
+Z_t^{(g)}=\sum_{i:t_i<t}w_i^{(g)}\exp[-\beta_i(t-t_i)].
+\end{equation}
+Under L2, buy and sell market orders receive weights $+1$ and $-1$; limit orders are hidden. Under L3, limit orders are also visible, with weights $+0.75$ and $-0.75$. The regressor is standardized within the Poisson estimator.
+
+\subsection{Stochastic-volatility price and jumps}
+The price layer is Bates-like. Variance follows a discretized mean-reverting square-root process,
+\[
+v_{t+\Delta t}=v_t+\kappa_v(\theta_v-v_t)\Delta t+
+\xi_v\sqrt{v_t}\,\Delta W_t^{(v)},
+\]
+and log price evolves as
+\[
+\Delta S_t=\tfrac12v_t\Delta t+\sqrt{v_t}\Delta W_t^{(S)}
++\sum_{j=1}^{N_t}J_{t,j},\qquad
+N_t\mid X_t\sim\mathrm{Poisson}(\lambda_0e^{\kappa X_t}\Delta t).
+\]
+The Brownian shocks have correlation $-0.5$. Parameters are $\kappa_v=2$, $\theta_v=0.02$, $\xi_v=0.3$, $v_0=0.02$, $\mu_J=0$, and $\sigma_J=0.15$. The exponent is clipped for numerical stability. This is a stylized Bates-like process, not a full empirical calibration of the Bates model.
+
+\subsection{Jump detection}
+Detected jumps use a Lee--Mykland-style threshold based on rolling bipower variation. For return increments $r_t=\Delta S_t$ and a window of 30 observations,
+\[
+\widehat\sigma_t^2=\frac{\pi}{2}\operatorname{mean}
+\left(|r_{j}r_{j+1}|\right)_{j=t-30}^{t-2}.
+\]
+An increment is classified as a jump when $|r_t|>3.5\widehat\sigma_t$. Detection precision, recall, and F1 are evaluated against the simulated jump labels.
+
+\subsection{Poisson estimator and intervals}
+For standardized regressor $x_t$ and jump label $y_t$, the estimator assumes
+\[
+y_t\sim\mathrm{Poisson}(\lambda_0e^{\gamma x_t}\Delta t).
+\]
+For each candidate $\gamma$, the baseline intensity is profiled out:
+\[
+\widehat\lambda_0(\gamma)=
+\frac{\sum_ty_t}{\Delta t\sum_t e^{\gamma x_t}}.
+\]
+The coefficient is selected by minimizing negative profile log-likelihood on a 361-point grid over $[-4,5]$. The interval uses the one-parameter likelihood-ratio cutoff $2\{\ell(\widehat\gamma)-\ell(\gamma)\}<3.841459$. These are grid-based profile-likelihood intervals, not bootstrap intervals.
+
+\section{NIFTY snapshot}
+The repository records a yfinance-derived NIFTY snapshot with 246 closing observations: daily volatility $0.009374$, mean daily log return $-0.000106$, mean level $24{,}318.94$, and zero threshold-based jump-intensity and jump-fraction proxies. Tick size is recorded as $0.05$. This snapshot is descriptive context only. The current seeding routine writes it to the results directory, but the simulator uses fixed event, variance, and jump parameters; the NIFTY values are not passed into the data-generating process. The experiment is therefore not a NIFTY calibration and its results are not estimates of NIFTY jump-risk parameters.
+
+\section{Results}
+\begin{table}[ht]
+\centering
+\caption{Identifiability map: means over 32 replications per cell.}
+\label{tab:results}
+\small
+\begin{tabular}{ccc rrr rrrr}
+\toprule
+$\kappa$ & $a$ & Data & $\bar k_T$ & $\bar k_O$ & $\bar k_F$ &
+$R_{det}$ & $R_{total}$ & $R_{proxy}$ & $\rho$ \\
+\midrule
+0.0&0.50&L2&0.093&0.083&-0.034&--&--&--&0.53\\
+0.0&0.50&L3&0.010&0.049&0.045&--&--&--&0.99\\
+0.0&0.95&L2&0.004&-0.001&-0.008&--&--&--&0.62\\
+0.0&0.95&L3&0.090&0.048&0.049&--&--&--&0.99\\
+\midrule
+0.5&0.50&L2&0.465&0.400&0.241&0.80&0.48&0.60&0.49\\
+0.5&0.50&L3&0.420&0.320&0.309&0.64&0.62&0.97&0.99\\
+0.5&0.95&L2&0.502&0.402&0.249&0.80&0.50&0.62&0.62\\
+0.5&0.95&L3&0.444&0.381&0.372&0.76&0.74&0.98&0.99\\
+\midrule
+1.0&0.50&L2&1.141&0.837&0.437&0.84&0.44&0.52&0.50\\
+1.0&0.50&L3&0.934&0.806&0.795&0.81&0.79&0.99&0.99\\
+1.0&0.95&L2&0.931&0.546&0.385&0.55&0.39&0.71&0.67\\
+1.0&0.95&L3&0.919&0.644&0.648&0.64&0.65&1.01&0.99\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+At $\kappa=0$, estimates remain relatively close to zero. At positive coupling, L3 outperforms L2. For $\kappa=0.5$, total recovery is 0.48--0.50 under L2 and 0.62--0.74 under L3. For $\kappa=1.0$, it is 0.39--0.44 under L2 and 0.65--0.79 under L3. The latent-excitation/OFI correlation is approximately 0.99 for L3, compared with 0.49--0.67 for L2.
+
+The proxy-stage recovery ratio is approximately 0.97--1.01 for L3 at positive coupling, indicating little additional attenuation from substituting L3 OFI for latent excitation in these cells. Under L2, proxy-stage recovery is 0.52--0.71. Because both the proxy and latent excitation are generated from the same event stream, their errors are structurally dependent; a classical independent-errors attenuation correction should not be assumed.
+
+Detection F1 ranges from 0.71 to 0.83. Oracle/detected-label coverage ranges from 0.84 to 0.94 at $\kappa=0.5$, and from 0.56 to 0.81 at $\kappa=1.0$. The profile likelihood conditions on detected labels as though they were observed truth. It does not propagate uncertainty from the detection stage, providing a plausible explanation for the observed undercoverage. The practical OFI interval coverage falls as low as 0.34 in the highest-coupling L2 cells.
+
+\section{Discussion}
+Within this designed scenario family, L3 retains materially more information about latent signed excitation than L2. If the target is a coupling coefficient between order-flow excitation and jump arrivals, data granularity is consequential. Under L3, most remaining attenuation appears to arise before proxy substitution, at the jump-detection stage. Under L2, proxy loss and detection error both matter.
+
+The reported recovery ratios are conditional on the event-channel design, kernel weights, excitation construction, sampling interval, jump-size distribution, detector threshold, and replication count. They are not universal correction factors and should not be transported to live markets without validation on actual order-book data.
+
+\section{Limitations and implementation audit}
+\begin{enumerate}[leftmargin=*]
+\item \textbf{Synthetic design.} The scenario family is designed rather than estimated from real order-level market data.
+\item \textbf{NIFTY is not a calibration input.} The yfinance snapshot is saved but is not consumed by the simulator.
+\item \textbf{Noncanonical event recursion.} The kernel permits negative coefficients and clips intensities at a positive floor. Waiting times are drawn from the current aggregate intensity while it decays between events; the implementation does not apply a full Ogata thinning correction. A future version should use a nonnegative multivariate Hawkes specification and a validated simulation algorithm.
+\item \textbf{Simplified book.} L2/L3 are represented through event visibility and fixed weights, omitting queue position, cancellations, hidden liquidity, price levels, and matching mechanics.
+\item \textbf{Simplified price model.} The stochastic-volatility/jump layer is Bates-like, not a fully specified empirical Bates calibration.
+\item \textbf{Detector sensitivity.} The fixed bipower-variation window and threshold may behave differently under other sampling frequencies, tail distributions, volatility regimes, and microstructure noise.
+\item \textbf{Conditional intervals.} The profile-likelihood intervals do not propagate jump-label uncertainty; a joint model or bootstrap over the detection stage is needed.
+\item \textbf{Inference described versus executed.} The project overview mentions sign-flip tests and Holm adjustment. The current grid runner imports these functions but does not call them. It executes percentile bootstrap calculations on within-cell bias arrays; no sign-flip p-values or Holm-adjusted results are reported here.
+\item \textbf{Monte Carlo precision.} Thirty-two replications and a finite coefficient grid provide a preliminary map, not high-precision uncertainty quantification.
+\end{enumerate}
+
+\section{Conclusion}
+The experiment shows that order-book granularity and jump-label uncertainty jointly shape the recoverability of a latent jump-risk coefficient. In the designed process, L3 OFI preserves substantially more information than L2 and yields higher total recovery. Detection error remains consequential and produces undercoverage when treated as known. The next iteration should implement a nonnegative Hawkes process with exact or validated simulation, genuinely calibrate parameters to market data, execute the stated multiple-testing procedures, and propagate jump-detection uncertainty. Until then, the numerical recovery factors should be interpreted only as properties of this simulation family.
+
+\section*{Code availability}
+Code, configuration, and stored outputs are available at
+\url{https://github.com/That-Tech-Geek/hawkes-bates-identifiability}.
+
+\begin{thebibliography}{9}
+\bibitem{bates1996} D. S. Bates. Jumps and stochastic volatility: Exchange rate processes implicit in Deutsche Mark options. \emph{Review of Financial Studies}, 9(1):69--107, 1996.
+\bibitem{hawkes1971} A. G. Hawkes. Spectra of some self-exciting and mutually exciting point processes. \emph{Biometrika}, 58(1):83--90, 1971.
+\bibitem{lee2008} S. S. Lee and P. A. Mykland. Jumps in financial markets: A new nonparametric test and jump dynamics. \emph{Review of Financial Studies}, 21(6):2535--2563, 2008.
+\bibitem{cont2014} R. Cont, A. Kukanov, and S. Stoikov. The price impact of order book events. \emph{Journal of Financial Econometrics}, 12(1):47--88, 2014.
+\end{thebibliography}
+\end{document}
