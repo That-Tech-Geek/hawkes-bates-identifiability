@@ -1,0 +1,12 @@
+{
+  "source": "yfinance",
+  "symbol": "NIFTY",
+  "n_obs": 246,
+  "daily_vol": 0.009373863476418613,
+  "mean_daily_logret": -0.00010635633424756928,
+  "jump_intensity_per_day": 0.0,
+  "jump_fraction_proxy": 0.0,
+  "tick_size": 0.05,
+  "mean_level": 24318.939214939026,
+  "note": "seeded from yfinance OHLCV"
+}
