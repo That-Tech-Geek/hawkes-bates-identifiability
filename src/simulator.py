@@ -103,10 +103,10 @@ def _empty(kappa, alpha_ratio, gran, seed, n_events, n_true, n_det):
         "ci_ofi_low": -1.0, "ci_ofi_high": 1.0,
         "covers_true": 1.0, "covers_oracle": 1.0, "covers_ofi": 1.0,
         "fp_true": 0.0, "fp_oracle": 0.0, "fp_ofi": 0.0,
-        "corr_exc_ofi": 0.0,
+        "corr_exc_ofi": 0.0, "corr_sq": 0.0,
         "n_events": int(n_events), "n_jumps_true": int(n_true),
         "n_jumps_detected": int(n_det), "n_jumps_tp": 0,
-        "recall": None, "precision": None,
+        "recall": None, "precision": None, "f1": None,
     }
 
 
@@ -117,22 +117,20 @@ def run_cell(kappa, alpha_ratio, granularity, seed, T=1.0, dt=1.0 / 390.0):
     exc    = _excitation_path(events, hp, dt, T)
 
     price, _vol, true_jumps = bates_price_path(exc, kappa=kappa, dt=dt, T=T, seed=seed + 7777)
-    detected = lee_mykland_jumps(price, window=50, threshold=4.0)
+    detected = lee_mykland_jumps(price, window=30, threshold=3.5)
 
     n = min(len(ofi), len(exc), len(detected))
     if n < 10:
         return _empty(kappa, alpha_ratio, granularity, seed, len(events),
                       int((true_jumps > 0).sum()), int(detected.sum()))
 
-    # Alignment: detected[j] = (jump at step j+1), which depends on exc[j].
-    # So pair exc[j] with detected[j]. true_jumps[j+1] is the ground truth
-    # for detected[j]. => x = exc[:n-1], y = detected[:n-1], y_true = (true_jumps[1:n] > 0)
     x_exc  = exc[:n - 1]
     x_ofi  = ofi[:n - 1]
     y_det  = detected[:n - 1]
     y_true = (true_jumps[1:n] > 0).astype(int)
 
     corr = float(np.corrcoef(x_exc, x_ofi)[0, 1]) if (x_exc.std() > 0 and x_ofi.std() > 0) else 0.0
+    corr_sq = corr * corr
 
     k_true, l_true, cit_lo, cit_hi = _poisson_mle(x_exc, y_true, dt)
     k_orac, l_orac, cio_lo, cio_hi = _poisson_mle(x_exc, y_det,  dt)
@@ -151,6 +149,7 @@ def run_cell(kappa, alpha_ratio, granularity, seed, T=1.0, dt=1.0 / 390.0):
     n_tp = int(((y_det == 1) & (y_true == 1)).sum())
     recall = (n_tp / n_true) if n_true > 0 else None
     precision = (n_tp / n_det) if n_det > 0 else None
+    f1 = (2 * n_tp / (2 * n_tp + (n_det - n_tp) + (n_true - n_tp))) if (n_tp > 0) else None
 
     return {
         "kappa": float(kappa), "alpha_ratio": float(alpha_ratio),
@@ -163,8 +162,8 @@ def run_cell(kappa, alpha_ratio, granularity, seed, T=1.0, dt=1.0 / 390.0):
         "covers_true": float(covers_true), "covers_oracle": float(covers_orac),
         "covers_ofi": float(covers_ofi),
         "fp_true": float(fp_true), "fp_oracle": float(fp_orac), "fp_ofi": float(fp_ofi),
-        "corr_exc_ofi": corr,
+        "corr_exc_ofi": corr, "corr_sq": corr_sq,
         "n_events": int(len(events)),
         "n_jumps_true": n_true, "n_jumps_detected": n_det, "n_jumps_tp": n_tp,
-        "recall": recall, "precision": precision,
+        "recall": recall, "precision": precision, "f1": f1,
     }

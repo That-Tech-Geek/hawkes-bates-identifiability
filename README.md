@@ -18,30 +18,34 @@ jump risk, not market predictability.
 - **Regressor**: exponentially-weighted cumulative OFI.
   - L3: market orders (weight 1) + limit orders (weight 0.75).
   - L2: market orders only (limit orders hidden).
+- **Jump detection**: Lee-Mykland with bipower-variation local volatility
+  (window 30, threshold 3.5) - robust to jump contamination in the window.
 - **Estimator**: Poisson MLE `y ~ Poisson(lambda0 * exp(kappa * OFI) * dt)`
   with profile-likelihood CI. Fit three times per path:
   - `k_true`: true `exc` + true jump indicator (baseline, no noise)
   - `k_oracle`: true `exc` + detected jumps (isolates detection noise)
   - `k_ofi`: OFI + detected jumps (the actual estimator)
 - **Estimand**: `kappa`. **Null**: `kappa = 0`.
-- **Inference**: 16 paired seeds per cell (seed = replication unit),
-  paired percentile bootstrap on bias, sign-flip tests, Holm across cells.
+- **Inference**: 24 paired seeds per cell, paired percentile bootstrap on
+  bias, sign-flip tests, Holm across cells.
 
-## Core finding (see results/summary.md)
+## Core findings (see results/summary.md)
 
-- At `kappa = 0`: `k_true ~ k_oracle ~ k_ofi ~ 0`, coverage near 0.95.
-- For `kappa > 0`: `k_true` and `k_oracle` recover `kappa`, while `k_ofi`
-  recovers `attenuation * kappa`.
-- `attenuation` tracks `corr(exc, OFI)` - the identifiability gap is
-  fully explained by the OFI proxy quality.
-- L3 has higher `corr(exc, OFI)` (and hence higher attenuation) than L2,
-  because L3 retains limit-order information that L2 hides.
-- Near-critical excitation (`alpha/beta -> 0.95`) shifts both correlation
-  and attenuation relative to the subcritical regime.
+1. **Baseline**: `k_true` recovers `kappa` with coverage near nominal - the
+   MLE is well-calibrated on clean data.
+2. **Detection attenuation**: `att_det = k_oracle / k_true` - how much the
+   jump detector loses. Depends on jump magnitude vs diffusion volatility
+   and on jump clustering (near-critical Hawkes makes detection harder).
+3. **Proxy attenuation**: `att_proxy = k_ofi / k_oracle` - how much the OFI
+   proxy loses. Under errors-in-variables, `att_proxy ~ rho^2` where
+   `rho = corr(exc, OFI)`. For L3, `rho ~ 0.99` -> `att_proxy ~ 1`. For L2,
+   `rho ~ 0.55-0.64` -> `att_proxy ~ 0.3-0.4`.
+4. **Total attenuation** `att_total = k_ofi / k_true = att_det * att_proxy`:
+   the fraction of the true signal recovered by the practical estimator.
 
-The paper's design guidance: to use OFI-based jump inference, either
-(a) obtain L3 data, or (b) calibrate `kappa_hat / attenuation` for the
-known granularity and excitation regime.
+The paper's design guidance: to use OFI-based jump inference, you must
+either (a) obtain L3 data (recovers `rho ~ 1`), or (b) calibrate the L2
+attenuation factor for the given granularity and excitation regime.
 
 ## Run
 
@@ -55,8 +59,10 @@ Outputs: `results/seeds.json`, `results/identifiability_map.json`,
 
 - Synthetic; scenario family is designed not estimated.
 - L2/L3 dynamics are simplified proxies (event-type visibility + weight).
-- `kappa_hat` is identifiable up to the attenuation factor, not absolutely;
-  the design guidance is about the calibration of that factor.
-- `jump_detect` uses Lee-Mykland style MAD detection; recall degrades under
-  strong jump clustering at high `kappa` (see recall column in summary.md).
+- Detection recall is fundamentally limited by jump magnitude vs local
+  volatility: at sigma_J = 0.15 and diffusion ~0.0072, F1 is well below 1.
+  This is reported as `att_det` and discussed as part of the identifiability
+  story, not hidden.
+- `kappa_hat` is identifiable up to the total attenuation factor, not
+  absolutely; the design guidance is about the calibration of that factor.
 - No claim of market predictability.
