@@ -5,7 +5,7 @@ import numpy as np
 def bates_price_path(
     exc,
     kappa,
-    lambda0=2.0,
+    lambda0=5.0,
     mu_J=0.0,
     sigma_J=0.06,
     kappa_v=2.0,
@@ -17,9 +17,15 @@ def bates_price_path(
     T=1.0,
     seed=0,
 ):
+    """Returns cumulative log-return S, stochastic variance v, jump counts.
+
+    S is NOT a price level; it is log(P_t/P_0). Per-step return = np.diff(S).
+    """
     rng = np.random.default_rng(seed)
     n = int(T / dt)
-    S = np.zeros(n); v = np.zeros(n); v[0] = v0
+    S = np.zeros(n)
+    v = np.zeros(n)
+    v[0] = v0
     jumps = np.zeros(n, dtype=int)
 
     if len(exc) > 0:
@@ -42,7 +48,7 @@ def bates_price_path(
             jump_sum = float(np.sum(rng.normal(mu_J, sigma_J, size=n_j)))
             jumps[i] = n_j
 
-        dS = (v[i - 1] - 0.5 * v[i - 1]) * dt + np.sqrt(v[i - 1]) * dW_S + jump_sum
+        dS = 0.5 * v[i - 1] * dt + np.sqrt(v[i - 1]) * dW_S + jump_sum
         S[i] = S[i - 1] + dS
 
     return S, v, jumps

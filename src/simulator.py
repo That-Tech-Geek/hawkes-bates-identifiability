@@ -1,4 +1,4 @@
-"""One scenario cell: Hawkes -> book -> Bates -> jump detect -> dual Poisson MLE."""
+"""One scenario cell: Hawkes -> book -> Bates -> jump detect -> triple MLE."""
 import numpy as np
 
 from .hawkes      import HawkesProcess
@@ -8,15 +8,10 @@ from .jump_detect import lee_mykland_jumps
 
 
 def _make_hawkes(alpha_ratio):
-    """Limit-order-dominant Hawkes: limit self-excite 0.8, market self-excite 0.3.
-
-    Makes L2 (market-only) a genuinely lossy proxy while L3 retains most signal.
-    """
-    K = 4  # 0=buy_mkt, 1=buy_limit, 2=sell_mkt, 3=sell_limit
+    K = 4
     mu   = np.array([5.0, 10.0, 5.0, 10.0])
     beta = np.array([20.0, 15.0, 20.0, 15.0])
     alpha = np.zeros((K, K))
-
     alpha[0, 0] = alpha_ratio * beta[0] * 0.30
     alpha[1, 1] = alpha_ratio * beta[1] * 0.80
     alpha[2, 2] = alpha_ratio * beta[2] * 0.30
@@ -29,7 +24,6 @@ def _make_hawkes(alpha_ratio):
     alpha[1, 3] = -alpha_ratio * beta[1] * 0.20
     alpha[2, 0] = -alpha_ratio * beta[2] * 0.20
     alpha[3, 1] = -alpha_ratio * beta[3] * 0.20
-
     hp = HawkesProcess(mu, alpha, beta)
     sr = hp.spectral_radius()
     if sr >= 1.0:
@@ -39,11 +33,9 @@ def _make_hawkes(alpha_ratio):
 
 
 def _excitation_path(events, hp, dt, T):
-    """True per-channel standardized Hawkes excitation on the dt grid."""
     n = int(T / dt)
     if n == 0: return np.zeros(1)
     if len(events) == 0: return np.zeros(n)
-
     grid = np.arange(n) * dt
     exc = np.zeros(n)
     for (te, ch) in events:
@@ -57,10 +49,6 @@ def _excitation_path(events, hp, dt, T):
 
 
 def _poisson_mle(x, y, dt, kappa_grid=None):
-    """Poisson MLE for y_t ~ Poisson(lambda0 * exp(kappa * x_t) * dt).
-
-    Returns (kappa_hat, lambda0_hat, ci_low, ci_high).
-    """
     x = np.asarray(x, dtype=float)
     y = np.asarray(y, dtype=float)
     n_events = float(y.sum())
@@ -69,9 +57,8 @@ def _poisson_mle(x, y, dt, kappa_grid=None):
         return 0.0, n_events / (dt * max(len(y), 1)), -1.0, 1.0
 
     x = (x - x.mean()) / (x.std() + 1e-12)
-
     if kappa_grid is None:
-        kappa_grid = np.linspace(-2.0, 3.0, 201)
+        kappa_grid = np.linspace(-4.0, 5.0, 361)
 
     nlls = np.empty_like(kappa_grid)
     for i, k in enumerate(kappa_grid):
@@ -92,7 +79,6 @@ def _poisson_mle(x, y, dt, kappa_grid=None):
     best_i = int(np.argmin(nlls))
     khat = float(kappa_grid[best_i])
     nll_min = float(nlls[best_i])
-
     in_ci = (2.0 * (nlls - nll_min)) < 3.841459
     if in_ci.any():
         idxs = np.where(in_ci)[0]
@@ -106,18 +92,21 @@ def _poisson_mle(x, y, dt, kappa_grid=None):
     return khat, float(lam0_hat), ci_low, ci_high
 
 
-def _empty_result(kappa, alpha_ratio, gran, seed, n_events, n_true, n_det):
+def _empty(kappa, alpha_ratio, gran, seed, n_events, n_true, n_det):
     return {
         "kappa": float(kappa), "alpha_ratio": float(alpha_ratio),
         "granularity": gran, "seed": int(seed),
-        "khat_oracle": 0.0, "khat_ofi": 0.0,
-        "lam0_oracle": 0.0, "lam0_ofi": 0.0,
+        "k_true": 0.0, "k_oracle": 0.0, "k_ofi": 0.0,
+        "lam0_true": 0.0, "lam0_oracle": 0.0, "lam0_ofi": 0.0,
+        "ci_true_low": -1.0, "ci_true_high": 1.0,
         "ci_oracle_low": -1.0, "ci_oracle_high": 1.0,
         "ci_ofi_low": -1.0, "ci_ofi_high": 1.0,
-        "covers_oracle": 1.0, "covers_ofi": 1.0,
-        "fp_oracle": 0.0, "fp_ofi": 0.0,
+        "covers_true": 1.0, "covers_oracle": 1.0, "covers_ofi": 1.0,
+        "fp_true": 0.0, "fp_oracle": 0.0, "fp_ofi": 0.0,
+        "corr_exc_ofi": 0.0,
         "n_events": int(n_events), "n_jumps_true": int(n_true),
-        "n_jumps_detected": int(n_det),
+        "n_jumps_detected": int(n_det), "n_jumps_tp": 0,
+        "recall": None, "precision": None,
     }
 
 
@@ -131,31 +120,51 @@ def run_cell(kappa, alpha_ratio, granularity, seed, T=1.0, dt=1.0 / 390.0):
     detected = lee_mykland_jumps(price, window=50, threshold=4.0)
 
     n = min(len(ofi), len(exc), len(detected))
-    if n < 5:
-        return _empty_result(kappa, alpha_ratio, granularity, seed,
-                             len(events), int(true_jumps.sum()), int(detected.sum()))
+    if n < 10:
+        return _empty(kappa, alpha_ratio, granularity, seed, len(events),
+                      int((true_jumps > 0).sum()), int(detected.sum()))
 
-    ofi_lag = ofi[:n - 1]
-    exc_lag = exc[:n - 1]
-    y = detected[1:n]
+    # Alignment: detected[j] = (jump at step j+1), which depends on exc[j].
+    # So pair exc[j] with detected[j]. true_jumps[j+1] is the ground truth
+    # for detected[j]. => x = exc[:n-1], y = detected[:n-1], y_true = (true_jumps[1:n] > 0)
+    x_exc  = exc[:n - 1]
+    x_ofi  = ofi[:n - 1]
+    y_det  = detected[:n - 1]
+    y_true = (true_jumps[1:n] > 0).astype(int)
 
-    khat_oracle, lam0_oracle, ci_o_lo, ci_o_hi = _poisson_mle(exc_lag, y, dt)
-    khat_ofi,    lam0_ofi,    ci_f_lo, ci_f_hi = _poisson_mle(ofi_lag, y, dt)
+    corr = float(np.corrcoef(x_exc, x_ofi)[0, 1]) if (x_exc.std() > 0 and x_ofi.std() > 0) else 0.0
 
-    covers_oracle = 1.0 if (ci_o_lo <= kappa <= ci_o_hi) else 0.0
-    covers_ofi    = 1.0 if (ci_f_lo <= kappa <= ci_f_hi) else 0.0
-    fp_oracle = 1.0 if (kappa == 0.0 and not (ci_o_lo <= 0 <= ci_o_hi)) else 0.0
-    fp_ofi    = 1.0 if (kappa == 0.0 and not (ci_f_lo <= 0 <= ci_f_hi)) else 0.0
+    k_true, l_true, cit_lo, cit_hi = _poisson_mle(x_exc, y_true, dt)
+    k_orac, l_orac, cio_lo, cio_hi = _poisson_mle(x_exc, y_det,  dt)
+    k_ofi,  l_ofi,  cif_lo, cif_hi = _poisson_mle(x_ofi, y_det,  dt)
+
+    covers_true = 1.0 if (cit_lo <= kappa <= cit_hi) else 0.0
+    covers_orac = 1.0 if (cio_lo <= kappa <= cio_hi) else 0.0
+    covers_ofi  = 1.0 if (cif_lo <= kappa <= cif_hi) else 0.0
+
+    fp_true = 1.0 if (kappa == 0.0 and not (cit_lo <= 0 <= cit_hi)) else 0.0
+    fp_orac = 1.0 if (kappa == 0.0 and not (cio_lo <= 0 <= cio_hi)) else 0.0
+    fp_ofi  = 1.0 if (kappa == 0.0 and not (cif_lo <= 0 <= cif_hi)) else 0.0
+
+    n_det = int(y_det.sum())
+    n_true = int(y_true.sum())
+    n_tp = int(((y_det == 1) & (y_true == 1)).sum())
+    recall = (n_tp / n_true) if n_true > 0 else None
+    precision = (n_tp / n_det) if n_det > 0 else None
 
     return {
         "kappa": float(kappa), "alpha_ratio": float(alpha_ratio),
         "granularity": granularity, "seed": int(seed),
-        "khat_oracle": float(khat_oracle), "khat_ofi": float(khat_ofi),
-        "lam0_oracle": float(lam0_oracle), "lam0_ofi": float(lam0_ofi),
-        "ci_oracle_low": float(ci_o_lo), "ci_oracle_high": float(ci_o_hi),
-        "ci_ofi_low": float(ci_f_lo), "ci_ofi_high": float(ci_f_hi),
-        "covers_oracle": float(covers_oracle), "covers_ofi": float(covers_ofi),
-        "fp_oracle": float(fp_oracle), "fp_ofi": float(fp_ofi),
-        "n_events": int(len(events)), "n_jumps_true": int(true_jumps.sum()),
-        "n_jumps_detected": int(detected.sum()),
+        "k_true": float(k_true), "k_oracle": float(k_orac), "k_ofi": float(k_ofi),
+        "lam0_true": float(l_true), "lam0_oracle": float(l_orac), "lam0_ofi": float(l_ofi),
+        "ci_true_low": float(cit_lo), "ci_true_high": float(cit_hi),
+        "ci_oracle_low": float(cio_lo), "ci_oracle_high": float(cio_hi),
+        "ci_ofi_low": float(cif_lo), "ci_ofi_high": float(cif_hi),
+        "covers_true": float(covers_true), "covers_oracle": float(covers_orac),
+        "covers_ofi": float(covers_ofi),
+        "fp_true": float(fp_true), "fp_oracle": float(fp_orac), "fp_ofi": float(fp_ofi),
+        "corr_exc_ofi": corr,
+        "n_events": int(len(events)),
+        "n_jumps_true": n_true, "n_jumps_detected": n_det, "n_jumps_tp": n_tp,
+        "recall": recall, "precision": precision,
     }
