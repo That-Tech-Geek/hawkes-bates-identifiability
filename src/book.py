@@ -1,34 +1,40 @@
-"""L2 vs L3 order book construction and OFI series."""
+"""L2 vs L3 order-flow imbalance (exponentially weighted cumulative).
+
+L2: only market orders observed (limit orders hidden -> granularity loss)
+L3: full order-level attribution including limit orders (partial weight)
+"""
 import numpy as np
 
 
-def build_book(events, mode="L2", dt=1.0 / 390.0, T=0.5,
-               base_price=22000.0, tick_size=0.05):
-    """Aggregate event stream into per-dt OFI buckets.
-
-    L2: only net best-level changes count (lossy).
-    L3: full order-level attribution (finer).
-    """
-    n   = int(T / dt)
+def build_book(events, mode="L2", dt=1.0 / 390.0, T=1.0, beta=None):
+    n = int(T / dt)
+    grid = np.arange(n) * dt
     ofi = np.zeros(n)
 
+    if beta is None:
+        beta = np.array([17.5, 17.5, 17.5, 17.5])
+    else:
+        beta = np.asarray(beta, dtype=float)
+
     if n == 0 or len(events) == 0:
-        return ofi, np.arange(n) * dt
+        return ofi, grid
 
     for (te, ch) in events:
-        i = int(te / dt)
-        if i < 0 or i >= n:
-            continue
-
         if mode == "L2":
-            if   ch == 0: ofi[i] += 1.0
-            elif ch == 2: ofi[i] -= 1.0
-            elif ch == 1: ofi[i] += 0.5
-            elif ch == 3: ofi[i] -= 0.5
-        else:
-            if   ch == 0: ofi[i] += 1.0
-            elif ch == 1: ofi[i] += 0.75
-            elif ch == 2: ofi[i] -= 1.0
-            elif ch == 3: ofi[i] -= 0.75
+            if ch == 0:   sign = 1.0
+            elif ch == 2: sign = -1.0
+            else: continue
+        else:  # L3
+            if   ch == 0: sign = 1.0
+            elif ch == 1: sign = 0.75
+            elif ch == 2: sign = -1.0
+            elif ch == 3: sign = -0.75
+            else: continue
 
-    return ofi, np.arange(n) * dt
+        beta_ch = beta[ch] if ch < len(beta) else beta.mean()
+        diff = grid - te
+        valid = diff > 0
+        contrib = np.where(valid, sign * np.exp(-beta_ch * np.maximum(diff, 0)), 0.0)
+        ofi += contrib
+
+    return ofi, grid

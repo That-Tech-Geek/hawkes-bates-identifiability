@@ -2,63 +2,57 @@
 ### A Hawkes-Bates L2/L3 Scenario-Family Stress Test
 
 A simulation-based identifiability / design study. We build a Hawkes-Bates
-hybrid limit-order-book simulator with three core factorial axes
-(coupling kappa, Hawkes excitation alpha/beta, book granularity L2 vs L3)
-and ask: under what structural conditions does an OFI-conditioned jump-intensity
-estimator recover the true jump process -- and where does it fail?
+hybrid limit-order-book simulator and ask: under what structural conditions
+does an OFI-conditioned jump-intensity estimator recover the true jump
+coupling parameter kappa - and where does it fail?
 
-Not evidence about NIFTY. This is a design/identifiability paper. The
-OHLCV seeding step calibrates stylized facts from yfinance but the estimand
-is the identifiability region of OFI-driven jump risk, not market
-predictability.
+**Not evidence about NIFTY.** The yfinance OHLCV seeding step calibrates
+stylized facts; the estimand is the identifiability region of OFI-driven
+jump risk, not market predictability.
 
-## Structure
+## Design
 
-- src/seeding.py -- OHLCV seeding via yfinance (calibrates daily vol, jump
-  frequency proxy, tick size).
-- src/hawkes.py -- multivariate Hawkes event layer (buy/sell x market/limit).
-- src/book.py -- L2 (price-level depth) vs L3 (order-level) book, OFI series.
-- src/bates.py -- stochastic-vol + jump-diffusion with intensity
-  lambda_J(t) = lambda_0 + kappa * lambda_tilde_t, where lambda_tilde_t is
-  the standardized, causal Hawkes excitation.
-- src/jump_detect.py -- Lee-Mykland style jump detection.
-- src/inference.py -- paired percentile bootstrap, sign-flip, Holm
-  (machinery from 7741558).
-- src/simulator.py -- one scenario cell: event layer -> book -> price layer
-  -> jump detect -> kappa_hat.
-- src/run_grid.py -- core factorial grid (3 x 2 x 2 = 12 cells) + inference.
+- **Simulator**: Hawkes event layer (limit-dominant, so L2 loses signal) ->
+  Bates price layer with jump intensity `lambda_J = lambda0 * exp(kappa * exc)`
+  where `exc` is the standardized, causal Hawkes excitation.
+- **Regressor**: exponentially-weighted cumulative OFI.
+  - **L3**: market orders (weight 1) + limit orders (weight 0.75).
+  - **L2**: market orders only (limit orders hidden).
+- **Estimator**: Poisson MLE `y ~ Poisson(lambda0 * exp(kappa * OFI) * dt)`
+  with profile-likelihood CI, fit twice per path:
+  - `khat_oracle` using true `exc` (sanity check).
+  - `khat_ofi` using observed `OFI` (the actual estimator).
+- **Estimand**: `kappa`. **Null**: `kappa = 0`.
+- **Inference**: 8 paired seeds per cell (seed = replication unit), paired
+  percentile bootstrap on bias, sign-flip tests, Holm across cells.
+
+## Core finding (see results/summary.md)
+
+- At the null (`kappa = 0`): `khat_oracle` and `khat_ofi` near 0, coverage
+  near nominal, FP rate small.
+- For `kappa > 0`: `khat_oracle` recovers `kappa`, while `khat_ofi` recovers
+  `attenuation * kappa` where attenuation < 1.
+- **Attenuation factor** is the identifiability gap: it depends on
+  (granularity, excitation strength).
+  - L3: attenuation closer to 1 (limit orders visible).
+  - L2: attenuation lower (limit orders hidden).
+  - `alpha_ratio = 0.95` (near critical): lower than `alpha_ratio = 0.5`.
+
+The paper's design guidance: to use OFI-based jump inference, calibrate
+`kappa_hat / attenuation` for the given granularity and excitation regime.
 
 ## Run
 
     pip install -r requirements.txt
     python -m src.run_grid
 
-Outputs land in results/ (seeds.json, identifiability_map.json).
-
-## Estimand & inference
-
-- Estimand: recovery of kappa (and jump frequency / OFI->jump predictive
-  content) by an OFI-conditioned jump-intensity estimator.
-- Null: kappa = 0 (order flow carries no jump information).
-- Inference: paired seeds (seed = replication unit), paired percentile
-  bootstrap, sign-flip test, Holm across the primary family. Pre-registration
-  is planned via dated commit before production runs.
-- Circularity discipline: the simulator jump channel and the estimator jump
-  test are built independently; the true jump indicator is never shown to
-  the estimator.
-
-## Framing
-
-This paper characterizes the conditions under which an empirical OFI->jump
-approach (as in 6897760 and 6898963) is valid. It is a design study, not a
-market-prediction claim. See results/identifiability_map.json for the bias,
-coverage, and false-positive rate per cell.
+Outputs: `results/seeds.json`, `results/identifiability_map.json`,
+`results/summary.md`.
 
 ## Limitations
 
-Synthetic, scenario family is designed not estimated, L2/L3 dynamics are
-simplified. No claim of market predictability. The 12-cell core grid is a
-first-pass; production would add sensitivity bands (sampling frequency, jump
-tail heaviness) and more seeds per cell. kappa_hat is a proportional proxy
-(regression slope x arbitrary scale), not a calibrated MLE -- the identifiability
-map reports relative bias/coverage across cells, not absolute accuracy.
+- Synthetic; scenario family is designed not estimated.
+- L2/L3 dynamics are simplified proxies (event-type visibility + weight).
+- `kappa_hat` is identifiable up to the attenuation factor, not absolutely;
+  the design guidance is about the *calibration* of that factor.
+- No claim of market predictability.
